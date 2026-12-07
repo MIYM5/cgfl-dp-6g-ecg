@@ -5,6 +5,7 @@ Usage: python audit_tables.py <cgfl.py dir> <results dir> <paper dir> <out.csv>
 For each table row the expected configuration is listed explicitly; each table cell is parsed from the
 LaTeX source and compared with the value recomputed from the JSON results at the printed precision.
 """
+import glob
 import sys, os, re, json, argparse, csv
 import numpy as np
 from scipy import stats
@@ -114,8 +115,18 @@ def paper_file(fn):
 
 
 def table_rows(fn, label):
-    """Return the data rows (list of cell lists) of the table with \\label{label} in file fn."""
-    s = open(paper_file(fn)).read()
+    """Return the data rows (list of cell lists) of the table with \\label{label} in file fn
+    (or, if fn no longer holds it, in whichever table file of the paper does)."""
+    try:
+        s = open(paper_file(fn)).read()
+    except FileNotFoundError:
+        s = ""
+    if "\\label{%s}" % label not in s:
+        for c in sorted(glob.glob(os.path.join(PAPER, "tables", "*.tex"))):
+            t = open(c).read()
+            if "\\label{%s}" % label in t:
+                s = t
+                break
     i = s.index("\\label{%s}" % label)
     j = s.index("\\end{tabular}", i)
     k = s.index("\\midrule", i)
@@ -162,7 +173,7 @@ for blk, extra, tgt in [("np", ND, 0.825), ("dp", DP, 0.68)]:
     fa = dict(method="fedavg", dp=extra["dp"])
     rows_np = [("FedAvg", fa)] + [(n, dict(method=m, **extra)) for n, m in
                                    [("Fixed ratio", "fixed"), ("Random ratio", "random"), ("Inverse map", "inverse"),
-                                    ("Logistic map", "logistic"), ("Capacity map", "capacity")]]
+                                    ("Logistic map", "logistic"), ("CGFL-R", "capacity")]]
     for n, c in rows_np:
         spec.append((n, c, tgt, blk))
 rows = table_rows("main_tabs.tex", "tab:main")
@@ -235,12 +246,12 @@ ext = [("DP-FedAvg \\(dense", dict(method="fedavg", dp="record")),
        ("QSGD, matched", dict(method="qsgd", dp="record")),
        ("QSGD, capacity", dict(method="qsgd_cap", dp="record")),
        ("Fixed ratio, public", dict(method="fixed", **DP)),
-       ("Capacity map, random mask", dict(method="capacity", **DP, explore=1.0)),
-       ("CGFL \\+ adaptive", dict(method="capacity", **DP, adaclip=0.5, adaclip_norm=1)),
-       ("CGFL \\(capacity map", cap)]
+       ("CGFL-R, random mask", dict(method="capacity", **DP, explore=1.0)),
+       ("CGFL-R \\+ adaptive", dict(method="capacity", **DP, adaclip=0.5, adaclip_norm=1)),
+       ("CGFL-R \\(public mask", cap)]
 for rx, c in ext:
     st = S(c, S5, ref=cap)
-    audit("baselines.tex", "tab:external", [(rx, st, {1: "pm", 2: "f1", 3: "mb", 4: "up", 5: "p"} if "CGFL \\(" not in rx else {1: "pm", 2: "f1", 3: "mb", 4: "up"})])
+    audit("baselines.tex", "tab:external", [(rx, st, {1: "pm", 2: "f1", 3: "mb", 4: "up", 5: "p"} if "CGFL-R \\(" not in rx else {1: "pm", 2: "f1", 3: "mb", 4: "up"})])
 st = S(dict(method="capacity", **DP, explore=0.3), S3)
 audit("baselines.tex", "tab:external", [("exploration", st, {1: "pm", 2: "f1", 3: "mb", 4: "up"})])
 
@@ -285,6 +296,7 @@ for (rws, items, ref) in ml_rows("diag44.tex", "tab:diag", dict(task="multi", la
 C = dict(dataset="cinc", task="multi", N=6, part=1.0)
 ccap_nd, ccap = dict(method="capacity", **ND, **C), dict(method="capacity", **DP, **C)
 try:   # the recording-level CinC table of v1.0; replaced in v1.1 by the generated 20-seed table (cinc20.tex)
+    paper_file("cinc2021.tex")
     rows = table_rows("cinc2021.tex", "tab:cinc")
 except FileNotFoundError:
     rows = []

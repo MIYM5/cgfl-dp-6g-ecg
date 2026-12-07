@@ -26,6 +26,15 @@ def w(name, s):
     open(os.path.join(OUT, "tables", name), "w").write(s)
 
 
+DISP = {"Capacity map": "CGFL-R", "Noise-aware": "\\textbf{CGFL-N}", "Capacity + momentum": "CGFL-R + momentum",
+        "Damped normalisation": "CGFL-R, damped norm.", "Size-aware floor": "CGFL-R, size floor",
+        "Fixed ratio + momentum": "Fixed + momentum"}
+
+
+def disp(m):
+    return DISP.get(m, m)
+
+
 def pm(v, k=3):
     return f"{v['mean']:.{k}f}$\\pm${v['sd']:.{k}f}"
 
@@ -51,7 +60,7 @@ for st, r in P.items():
             ni = pv(cmp["p_ni_holm"]) + (" \\checkmark" if cmp["p_ni_holm"] < 0.05 else "")
         else:
             ci, ni = "--", "--"
-        name = "\\textbf{Noise-aware}" if m == "Noise-aware" else m
+        name = disp(m)
         rows.append(f"{name} & {pm(r[m])} & {r[m]['mb']['mean']:.0f} & {r[m]['uplink']['mean']:.1f} & {ci} & {ni} \\\\")
     rows.append("\\midrule")
 rows[-1] = "\\bottomrule"
@@ -72,7 +81,7 @@ for st, r in B.items():
     for m, v in r.items():
         bits = "(bits)" in m
         base_name = m.replace(" (bits)", "")
-        name = "\\textbf{Noise-aware}" if m == "Noise-aware" else base_name.replace("et al.", "\\emph{et al.}")
+        name = disp(base_name).replace("et al.", "\\emph{et al.}")
         n = f"$^{{\\dagger}}$" if v["n"] != 5 else ""
         mark = "$^{\\ddagger}$" if bits else ""
         up = f"{v['uplink']['mean']:,.0f}".replace(",", "{,}") if v["uplink"]["mean"] > 1000 else f"{v['uplink']['mean']:.1f}"
@@ -103,10 +112,10 @@ for m in order:
         v = R[st][m]
         g = f" ({v['gain']:+.3f})" if "gain" in v else ""
         cells.append(f"{v['mean']:.3f}{g}")
-    name = "\\textbf{Noise-aware}" if m == "Noise-aware" else m.replace("Fixed ratio + momentum", "Fixed + momentum")
+    name = disp(m)
     rows.append(f"{name} & " + " & ".join(cells) + " \\\\" + ("\\midrule" if m in ("Fixed ratio + momentum", "Capacity map") else ""))
 w("remedies.tex", r"""\begin{table}[!t]\centering
-\caption{Remedies for the accuracy cost of the capacity map under record-level DP (test macro-AUC, 3 seeds; in parentheses, the change relative to the plain capacity map). Damped normalisation uses $\mu=0.5$, server momentum $\beta=0.9$ with server learning rate $0.1$, both selected on validation AUC. All variants send the same data volume.}\label{tab:remedies}
+\caption{Remedies for the accuracy cost of the rate-proportional rule CGFL-R under record-level DP (test macro-AUC, 3 seeds; in parentheses, the change relative to plain CGFL-R). Damped normalisation uses $\mu=0.5$, server momentum $\beta=0.9$ with server learning rate $0.1$, both selected on validation AUC. All variants send the same data volume.}\label{tab:remedies}
 \setlength{\tabcolsep}{2.5pt}\begin{tabular}{@{}lccc@{}}\toprule
 Variant & """ + " & ".join(hdr.values()) + r"""\\\midrule
 """ + "\n".join(rows) + "\n\\bottomrule\\end{tabular}\\end{table}\n")
@@ -124,7 +133,7 @@ w("csi.tex", r"""\begin{table*}[!t]\centering
 \caption{Imperfect CSI with HARQ (5 seeds). The rate is chosen from an MMSE channel estimate with error variance $e^2$ and a $1$\,dB back-off; an update sent above the true rate is retransmitted on fresh fading (at most $3$ times) and otherwise dropped. Retx./dropped: share of the $2{,}000$ scheduled updates, equal for both policies.}\label{tab:csi}
 \setlength{\tabcolsep}{2.5pt}\begin{tabular}{lccccccc}\toprule
 CSI & \multicolumn{2}{c}{Test AUC} & \multicolumn{2}{c}{Uplink (s)} & Saving & Retx. & Dropped\\
-\cmidrule(lr){2-3}\cmidrule(lr){4-5} & Fixed & Capacity & Fixed & Capacity & & & \\\midrule
+\cmidrule(lr){2-3}\cmidrule(lr){4-5} & Fixed & CGFL-R & Fixed & CGFL-R & & & \\\midrule
 """ + "\n".join(rows) + "\n\\bottomrule\\end{tabular}\\end{table*}\n")
 
 # ---------------------------------------------------------------- end-to-end and bandwidth sweep
@@ -137,9 +146,9 @@ for W, r in E.items():
 dl = list(E.values())[0]["Fixed ratio"]["downlink"]
 cp = list(E.values())[0]["Fixed ratio"]["comp"]
 w("e2e.tex", r"""\begin{table*}[!t]\centering
-\caption{End-to-end time over 200 rounds (s, mean of 20 seeds, record-level DP) versus the per-hospital uplink sub-band $W_{\mathrm u}$, at the same transmit power. Each total adds the local computation (""" + f"{cp:.0f}" + r"""\,s; $0.38$\,s per round on a T4 GPU) and the downlink broadcast of the dense model (""" + f"{dl:.1f}" + r"""\,s; $40$\,dBm over $100$\,MHz at the weakest scheduled rate). Savings of the noise-aware rule relative to the fixed ratio.}\label{tab:e2e}
+\caption{End-to-end time over 200 rounds (s, mean of 20 seeds, record-level DP) versus the per-hospital uplink sub-band $W_{\mathrm u}$, at the same transmit power. Each total adds the local computation (""" + f"{cp:.0f}" + r"""\,s; $0.38$\,s per round on a T4 GPU) and the downlink broadcast of the dense model (""" + f"{dl:.1f}" + r"""\,s; $40$\,dBm over $100$\,MHz at the weakest scheduled rate). Savings of CGFL-N relative to the fixed ratio.}\label{tab:e2e}
 \setlength{\tabcolsep}{3.5pt}\begin{tabular}{ccccccc}\toprule
-$W_{\mathrm u}$ (MHz) & DP-FedAvg & Fixed & Capacity & Noise-aware & Uplink saving & Total saving\\\midrule
+$W_{\mathrm u}$ (MHz) & DP-FedAvg & Fixed & CGFL-R & CGFL-N & Uplink saving & Total saving\\\midrule
 """ + "\n".join(rows) + "\n\\bottomrule\\end{tabular}\\end{table*}\n")
 
 # ---------------------------------------------------------------- healthcare-facing metrics (44 labels)
@@ -147,7 +156,7 @@ H = A["health"]
 rows = []
 for m in ("DP-FedAvg", "Fixed ratio", "Capacity map", "Noise-aware"):
     v, h = H[m], H["hospital"][m]
-    name = "\\textbf{Noise-aware}" if m == "Noise-aware" else m
+    name = disp(m)
     rows.append(f"{name} & {pm(v['auc'])} & {v['rare']['mean']:.3f} & {v['frequent']['mean']:.3f} & "
                 f"{v['f1_05_same']['mean']:.3f} & {v['f1_tuned']['mean']:.3f} & {v['n_tuned']} & "
                 f"{h['worst']:.3f} & {h['spread']:.3f} \\\\")
@@ -178,7 +187,7 @@ for m, o in (("DP-FedAvg", dict(method="fedavg", dp="record")), ("Fixed ratio", 
     nk = Rr[0]["test"]["site_nk"]
     site = [np.mean([r["test"]["site_auc"][s] for r in Rr]) for s in SITES]
     v = dict(mean=np.mean([r["test"]["auc"] for r in Rr]), sd=np.std([r["test"]["auc"] for r in Rr], ddof=1))
-    name = "\\textbf{Noise-aware}" if m == "Noise-aware" else m
+    name = disp(m)
     rows.append(f"{name} & {pm(v)} & {np.mean([r['wallclock_uplink_s'] for r in Rr]):.1f} & "
                 + " & ".join(f"{x:.3f}" for x in site) + " \\\\")
 sig = [r for r in (get({**NA, **cgfl.CINC, "seed": s}) for s in range(1, 21)) if r]
@@ -224,7 +233,7 @@ if A.get("sizes"):
         if m not in S_:
             continue
         v = S_[m]
-        name = "\\textbf{Noise-aware}" if m == "Noise-aware" else m
+        name = disp(m)
         rows.append(f"{name} & {pm(v['disclosed'])} & {pm(v['private'])} & {sgn(v['diff'])} & "
                     f"{v['uplink_disclosed']['mean']:.1f} & {v['uplink_private']['mean']:.1f} \\\\")
     v0 = next(iter(S_.values()))
