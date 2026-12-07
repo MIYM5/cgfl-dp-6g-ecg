@@ -84,6 +84,23 @@ python make_tables_v11.py analysis_v11.json results paper/             # LaTeX t
 Stages, in order (later stages use the tuned values selected on validation AUC by earlier ones):
 `v11_tune`, `v11_e`, `v11_d`, `v11_b4`, `v11_h` (20 seeds), `v11_h_best`, `v11_cinc` (needs the patient-wise CinC file), `v11_f`.
 
+## Version 1.2 additions
+
+| Option / script | What it does |
+|---|---|
+| public size labels | every size-dependent parameter of the mechanism (sampling rate `q_k`, noise multiplier, gradient normaliser `1/(q_k n_k)`, aggregation weight, noise-aware retention) is computed once, before training, from a public label `n_k`; it is never recomputed from the local data |
+| `--size_eps e0` | releases each label as `round(|D_k| + Laplace(1/e0))` and calibrates training to `eps - e0`, so the whole protocol is `eps`-DP under add/remove adjacency (default `0`: the true size is the label, i.e. disclosed) |
+| `--bits_match 1` | runs the Wei et al. 2024 and Cheng et al. 2022 baselines at matched **transmitted bits** (Wei: mean retention `s_bar - 1/32` for the extra mask bit; Cheng: ratio `32 s_bar / (32 + b_idx)` for the index bits) |
+| stages `v12_bits`, `v12_bits_cinc`, `v12_size` | the matched-bits baselines (5 seeds, four settings, plus seeds 4-5 of our rules under the harsh channel) and the private-size check (default setting, 5 seeds) |
+| `privacy_relations.py` | per-hospital epsilon of the 20-seed runs under add/remove (RDP and PLD accountants) and replace-one (PLD); needs `pip install dp-accounting` |
+
+With the defaults, every v1.0/v1.1 run ID and result is unchanged.
+
+```bash
+python privacy_relations.py . results privacy_relations.json
+python make_tables_v11.py analysis_v11.json results paper/ privacy_relations.json
+```
+
 ## Auditing the paper against the results
 ```bash
 PTBXL_ML=ptbxl_ml.npz python audit_tables.py . results <paper source dir> audit_tables.csv

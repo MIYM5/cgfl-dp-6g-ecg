@@ -668,7 +668,7 @@ def mask_quality(model, gparams, X, Y, w_cls, multi, prev_gdelta, a, gen, d, n=2
     return res
 
 
-def local_train(model, gparams, X, y, w_cls, a, mask, sigma, q, gen, clip=None, cls_mask=None):
+def local_train(model, gparams, X, y, w_cls, a, mask, sigma, q, gen, clip=None, cls_mask=None, n_pub=None):
     """tau local steps. Non-DP: plain SGD. DP: per-sample clip + Gaussian noise, Poisson batches.
     If `mask` (public, flat bool) is given, gradients are restricted to it BEFORE clipping/noise,
     so the noise lives in s*d dims instead of d (the DP<->sparsification synergy)."""
@@ -713,7 +713,7 @@ def local_train(model, gparams, X, y, w_cls, a, mask, sigma, q, gen, clip=None, 
                 gs = {k: g * mvec[k] for k, g in gs.items()}
             norms = torch.sqrt(sum(g.reshape(len(sel), -1).pow(2).sum(1) for g in gs.values()))
             scale = (C / (norms + 1e-12)).clamp(max=1.0)
-            exp_b = q * n
+            exp_b = q * (n if n_pub is None else n_pub)   # fixed public normaliser q_k * n_pub_k
             for k in names:
                 gk = (gs[k] * scale.view(-1, *[1] * (gs[k].dim() - 1))).sum(0)
                 noise = torch.randn(gk.shape, generator=gen, device=gk.device) * (s_D if ada else sigma) * C
@@ -822,7 +822,9 @@ EXTRA_DEFAULTS = dict(dataset="ptbxl", task="single", explore=0.1, adaclip=0.0, 
                       adaclip_norm=0, agg="weighted", arch="cnn", bw_user=10e6, labelset="super",
                       # v1.1 options (defaults reproduce the v1.0 runs exactly)
                       agg_mu=1.0, server_mom=0.0, smin_size=0, na_sref=0.9, na_a=0.5, wei_V=1.0, blur=0.0,
-                      csi_err=0.0, csi_backoff_db=0.0, harq_max=3, cinc_split="record", mq_every=0)
+                      csi_err=0.0, csi_backoff_db=0.0, harq_max=3, cinc_split="record", mq_every=0,
+                      # v1.2 options
+                      size_eps=0.0, bits_match=0)
 
 
 def fl_run(a, data, log=print):
@@ -849,6 +851,18 @@ def fl_run(a, data, log=print):
     else:
         parts = dirichlet_split(data["ytr"].cpu().numpy(), a.N, a.alpha_dir, a.seed)
     nk = np.array([len(p) for p in parts])
+    # Public sizes. Every size-dependent quantity of the mechanism (sampling rate, noise multiplier, normaliser,
+    # aggregation weight, retention rule) uses n_pub, fixed before training, never |D_k| recomputed from the data.
+    # --size_eps 0: n_pub = |D_k| is disclosed as metadata (guarantee: replace-one, or add/remove given the size).
+    # --size_eps e0 > 0: n_pub = |D_k| + Laplace(1/e0), rounded, released once with e0-DP; training gets eps - e0.
+    eps_train = a.eps
+    if a.size_eps > 0:
+        r_sz = np.random.default_rng([a.seed, 7919])
+        n_pub = np.maximum(2, np.round(nk + r_sz.laplace(0.0, 1.0 / a.size_eps, a.N))).astype(int)
+        eps_train = a.eps - a.size_eps
+        assert eps_train > 0, "--size_eps must be smaller than --eps"
+    else:
+        n_pub = nk.copy()
     cnt = np.bincount(data["ytr"].cpu().numpy(), minlength=5)
     multi = a.task == "multi"
     if multi and getattr(a, "labelset", "super") == "diag":   # swap in the 44-label targets for this run
@@ -883,21 +897,21 @@ def fl_run(a, data, log=print):
     if a.dp == "record":
         cache = {}
         for k in range(a.N):
-            q[k] = min(a.batch / nk[k], 0.5)
+            q[k] = min(a.batch / n_pub[k], 0.5)
             key = (round(q[k], 5), int(part_cnt[k] * a.tau))
             if key not in cache:
-                cache[key] = solve_sigma(a.eps, a.delta, *key)
+                cache[key] = solve_sigma(eps_train, a.delta, *key)
             sigma[k] = cache[key]
 
     # ---- v1.1 policies: calibrated before training from public quantities only -------------------
-    pi = nk / nk.sum()
+    pi = n_pub / n_pub.sum()
     if a.smin_size or a.method in ("noiseaware", "wei"):
         Rcal = capacity_bits(calib_snr(a, a.N, a.seed), a.bw_user)          # (draws, N)
     if a.smin_size:   # size-aware floor: small sites get a higher floor, kappa re-matched to the budget
-        a._smin_k = np.minimum(a.smax, a.smin * np.maximum(1.0, np.sqrt(np.median(nk) / nk)))
+        a._smin_k = np.minimum(a.smax, a.smin * np.maximum(1.0, np.sqrt(np.median(n_pub) / n_pub)))
         a._tmax_coef = bisect_coef(lambda c: np.clip(c * Rcal, a._smin_k, a.smax), s_bar)
     if a.method == "noiseaware":
-        a._na_ssharp = noise_sharp(pi, sigma, q, nk, a.na_sref, a.na_a)
+        a._na_ssharp = noise_sharp(pi, sigma, q, n_pub, a.na_sref, a.na_a)
         a._na_coef = bisect_coef(lambda c: np.clip(np.minimum(a._na_ssharp, c * Rcal), a.smin, a.smax), s_bar)
     wei_bits = lambda s: 32.0 * s * d + d   # Wei et al. 2024: values + a 1-bit-per-parameter mask
 
@@ -918,7 +932,8 @@ def fl_run(a, data, log=print):
                 s, Qn = wei_step(Q, Rcal[t_ % len(Rcal)], Lbar)
                 Q[sl] = Qn[sl]; tot.append(s[sl])
             return np.concatenate(tot)
-        a._wei_Lbar = bisect_coef(wei_mean, s_bar, lo=1e-6, hi=1e4, it=80)
+        # --bits_match 1: mean payload 32 s d + d equals the masked methods' 32 s_bar d (mean s = s_bar - 1/32)
+        a._wei_Lbar = bisect_coef(wei_mean, s_bar - (1.0 / 32 if a.bits_match else 0.0), lo=1e-6, hi=1e4, it=80)
     wei_Q = np.zeros(a.N)
     vel = torch.zeros(d, device=dev)                       # server momentum buffer (--server_mom)
     csi_rng = np.random.default_rng(a.seed + 555)          # CSI-error / HARQ draws: separate stream
@@ -970,6 +985,8 @@ def fl_run(a, data, log=print):
             wei_Q = np.where(np.isin(np.arange(a.N), sel), q_new, wei_Q)   # only the senders' delay queues move
         else:
             s_all = retention("fixed" if a.method == "cheng" else a.method, snr_ret, a, rng, s_bar)
+            if a.bits_match and a.method == "cheng":   # Top-k sends value + index: keep 32/(32+b_idx) of s_bar
+                s_all = s_all * bpv / (bpv + bidx)
         recv = [k for k in sel if a.csi_err <= 0 or ok[k]]
         bw_user = a.bw_user
         agg = torch.zeros(d, device=dev)
@@ -984,7 +1001,8 @@ def fl_run(a, data, log=print):
             use_public = a.mask == "public" and a.method != "fedavg" and not quant
             mask = public_mask(d, s, prev_gdelta, cpu_gen, 1.0 if a.method == "wei" else a.explore) if use_public else None
             cm = torch.as_tensor(data["site_cls"][k], dtype=torch.float32, device=dev) if a.dataset == "cinc" else None
-            delta, clip_k[k] = local_train(model, gparams, Xk, yk, w_cls, a, mask, sigma[k], q[k], gen, clip_k[k], cm)
+            delta, clip_k[k] = local_train(model, gparams, Xk, yk, w_cls, a, mask, sigma[k], q[k], gen, clip_k[k], cm,
+                                           n_pub=int(n_pub[k]))
             if quant:   # dense DP update, stochastically quantised at the matched bit width
                 bq = qsgd_bits(s)
                 delta = qsgd(delta, 2 ** (bq - 1) - 1, a.qbucket, gen)
@@ -992,7 +1010,7 @@ def fl_run(a, data, log=print):
                 kk = max(1, int(round(s * d)))
                 keep = torch.topk(delta.abs(), kk).indices
                 sp = torch.zeros_like(delta); sp[keep] = delta[keep]; delta = sp
-            wk = nk[k] / nk[recv].sum() if k in recv else 0.0   # dropped (HARQ failure) updates are not aggregated
+            wk = n_pub[k] / n_pub[recv].sum() if k in recv else 0.0   # dropped (HARQ failure) updates are not aggregated
             agg += wk * delta
             if cov is not None:   # support of the transmitted update (public mask / Top-k set / dense)
                 if use_public:
@@ -1061,6 +1079,8 @@ def fl_run(a, data, log=print):
     elif a.dataset == "ptbxl":
         test["hosp_auc"] = hospital_auc(P_te, Yte.cpu().numpy(), data["ytr"].cpu().numpy(), parts)
     test["part_sizes"] = nk.tolist()
+    test["size_pub"] = n_pub.tolist()
+    test["eps_train"] = eps_train
     maj = float(cnt.max() / cnt.sum())
     res = dict(id=rid, cfg=cfg, d=d, s_bar=s_bar, sigma_mean=float(sigma.mean()), sigma_max=float(sigma.max()),
                test=test, comm_mb=float(sum(h["mb"] for h in hist)),
@@ -1249,11 +1269,33 @@ def build_v11_grid(stage, results, base):
             if bv:
                 for s in S20:
                     G.append({**pick[bv], **CINC, "seed": s})
+    if stage == "v12_bits":       # recent baselines at MATCHED TRANSMITTED BITS (Wei: mask bits, Cheng: index bits)
+        if not need(("cheng", "wei", "noiseaware")):
+            print("!! v12_bits: the v11 tuning results are needed in --results"); return G
+        for st, s, fam in itertools.product(("default", "tuned", "harsh"), S5, ("cheng", "wei")):
+            G.append({**pick[fam], "bits_match": 1, **SETTINGS[st], "seed": s})
+        for s in (4, 5):          # harsh setting: our three rules had 3 seeds, bring them to 5
+            for m in ("fixed", "capacity"):
+                G.append(dict(method=m, seed=s, **DP_PUB, **SETTINGS["harsh"]))
+            G.append({**pick["noiseaware"], **SETTINGS["harsh"], "seed": s})
+    if stage == "v12_bits_cinc":  # same, on CinC-2021 with the patient-wise split (needs --data cinc2021_pw.npz)
+        if not need(("cheng", "wei")):
+            print("!! v12_bits_cinc: the v11 tuning results are needed in --results"); return G
+        for s, fam in itertools.product(S5, ("cheng", "wei")):
+            G.append({**pick[fam], "bits_match": 1, **CINC, "seed": s})
+    if stage == "v12_size":       # hospital sizes released with the Laplace mechanism (e0 = 0.1, total eps = 3)
+        if not need(("noiseaware",)):
+            print("!! v12_size: the v11 tuning results are needed in --results"); return G
+        for s in S5:
+            for m in ("fixed", "capacity"):
+                G.append(dict(method=m, size_eps=0.1, seed=s, **DP_PUB))
+            G.append({**pick["noiseaware"], "size_eps": 0.1, "seed": s})
+            G.append(dict(method="fedavg", dp="record", size_eps=0.1, seed=s))
     return G
 
 
 def build_grid(stage, results=None, base=None):
-    if stage.startswith("v11_"):
+    if stage.startswith(("v11_", "v12_")):
         return build_v11_grid(stage, results, base)
     S5, S3 = [1, 2, 3, 4, 5], [1, 2, 3]
     G = []
@@ -1407,6 +1449,9 @@ def defaults():
     # ---- v1.1 options ----
     A("--agg_mu", type=float, default=1.0, help="--agg damped: divide each coordinate by cov + mu (1 - cov)")
     A("--server_mom", type=float, default=0.0, help="server momentum (FedAvgM); 0 = off")
+    A("--size_eps", type=float, default=0.0,
+      help="epsilon spent on releasing each hospital size by the Laplace mechanism (0 = size disclosed)")
+    A("--bits_match", type=int, default=0, help="1 = match transmitted bits (Wei mask bits, Cheng index bits)")
     A("--smin_size", type=int, default=0, help="1 = size-aware floor smin * max(1, sqrt(median n / n_k))")
     A("--na_sref", type=float, default=0.9, help="noiseaware: noise-optimal retention of the median client")
     A("--na_a", type=float, default=0.5, help="noiseaware: phi(s) = s**a energy-capture exponent")
@@ -1463,7 +1508,7 @@ def main():
         print(f"{per_round:.2f} s/round (DP, N={a.N}, part={a.part}, tau={a.tau}) on {dev}")
         tot = 0
         done = set(os.path.basename(f)[:-5] for f in glob.glob(os.path.join(a.results, "*.json")))
-        for st in (a.stage.split(",") if a.stage.startswith("v11_") else
+        for st in (a.stage.split(",") if a.stage.startswith(("v11_", "v12_")) else
                    ["main", "eps_T", "ablation", "scale", "channel", "best", "best_confirm", "multilabel", "external",
                     "cinc", "agg", "agg_cinc", "resnet_tune", "resnet", "diag"]):
             g = [o for o in build_grid(st, a.results, vars(a))

@@ -129,7 +129,35 @@ for lab, o in (("Fixed ratio", dict(method="fixed", **DP)), ("Capacity map", dic
     R = runs({**o, **cgfl.CINC}, S5)
     bl["CinC-2021"][lab] = {**ms(R), "uplink": ms(R, key=lambda r: r["wallclock_uplink_s"]),
                             "mb": ms(R, key=lambda r: r["comm_mb"])}
+# v1.2: the two recent methods at MATCHED TRANSMITTED BITS (included once their runs exist)
+for st in ("default", "tuned", "harsh", "CinC-2021"):
+    extra = cgfl.CINC if st == "CinC-2021" else SET[st]
+    for lab, fam in (("Wei et al. (bits)", "wei"), ("Cheng et al. (bits)", "cheng")):
+        R = runs({**pick[fam], "bits_match": 1, **extra}, S5)
+        if R:
+            bl[st][lab] = {**ms(R), "uplink": ms(R, key=lambda r: r["wallclock_uplink_s"]),
+                           "mb": ms(R, key=lambda r: r["comm_mb"])}
 out["baselines"] = bl
+
+# v1.2: hospital sizes released with the Laplace mechanism (eps0 = 0.1, total eps = 3), default setting
+sz = {}
+for lab, o in (("DP-FedAvg", dict(method="fedavg", dp="record")), ("Fixed ratio", dict(method="fixed", **DP)),
+               ("Capacity map", dict(method="capacity", **DP)), ("Noise-aware", NA)):
+    Rp = runs({**o, "size_eps": 0.1}, S5)
+    if not Rp:
+        continue
+    seeds = [r["cfg"]["seed"] for r in Rp]
+    Rd = runs(o, seeds)
+    rel = [abs(np.array(r["test"]["size_pub"]) - np.array(r["test"]["part_sizes"])) / np.array(r["test"]["part_sizes"])
+           for r in Rp]
+    sz[lab] = dict(private=ms(Rp), disclosed=ms(Rd),
+                   diff=float(np.mean([a["test"]["auc"] - b["test"]["auc"] for a, b in zip(Rp, Rd)])),
+                   diff_sd=float(np.std([a["test"]["auc"] - b["test"]["auc"] for a, b in zip(Rp, Rd)], ddof=1)) if len(Rp) > 1 else 0.0,
+                   uplink_private=ms(Rp, key=lambda r: r["wallclock_uplink_s"]),
+                   uplink_disclosed=ms(Rd, key=lambda r: r["wallclock_uplink_s"]),
+                   size_err_median=float(np.median(np.concatenate(rel))), size_err_max=float(np.max(np.concatenate(rel))),
+                   eps_train=Rp[0]["test"].get("eps_train"))
+out["sizes"] = sz
 
 # ---------------------------------------------------------------- imperfect CSI
 csi = {}
