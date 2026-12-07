@@ -284,7 +284,10 @@ for (rws, items, ref) in ml_rows("diag44.tex", "tab:diag", dict(task="multi", la
 # Table: CinC 2021
 C = dict(dataset="cinc", task="multi", N=6, part=1.0)
 ccap_nd, ccap = dict(method="capacity", **ND, **C), dict(method="capacity", **DP, **C)
-rows = table_rows("cinc2021.tex", "tab:cinc")
+try:   # the recording-level CinC table of v1.0; replaced in v1.1 by the generated 20-seed table (cinc20.tex)
+    rows = table_rows("cinc2021.tex", "tab:cinc")
+except FileNotFoundError:
+    rows = []
 items = [("FedAvg", dict(method="fedavg", dp="none", **C), ccap_nd), ("Fixed ratio", dict(method="fixed", **ND, **C), ccap_nd),
          ("Capacity map", ccap_nd, None),
          ("DP-FedAvg", dict(method="fedavg", dp="record", **C), ccap), ("Fixed ratio", dict(method="fixed", **DP, **C), ccap),
