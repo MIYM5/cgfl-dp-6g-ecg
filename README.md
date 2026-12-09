@@ -121,7 +121,9 @@ python cgfl.py run --data ptbxl100.npz --method fedavg   --dp record            
 python repro_check.py results rerun
 ```
 The noise multiplier, data volume and uplink time are deterministic given the seed. Test AUC can differ by a
-few thousandths because GPU kernels are not bit-wise deterministic.
+few thousandths because GPU kernels are not bit-wise deterministic. Under blockage and interference,
+where hospitals in deep fades train very few coordinates, a single run can differ by up to about 0.03
+(a full rerun of the v1.2 matched-bits stage: median 0.001, five-seed means within 0.001).
 
 ## Notes
 * Privacy: per-example clipping, Gaussian noise on the public mask only, Poisson sampling with rate
